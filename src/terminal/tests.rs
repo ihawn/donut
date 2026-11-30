@@ -898,6 +898,30 @@ fn test_dropped_paste_inserts_quoted_path() {
     assert_eq!(draft_text(&app), "hello world");
 }
 
+#[test]
+fn screenshot_first_prompt_is_shown_and_saved_with_its_reply() {
+    let env = env();
+    let (app, fakes) = resume_app(&env);
+    send(&app, "/solo");
+    let shot = env.project().join("shot.png");
+    std::fs::write(&shot, b"x").unwrap();
+    app.handle_paste(shot.to_str().unwrap());
+    app.type_text("explain this");
+    press(&app, &["enter"]);
+    settle(&app);
+
+    assert!(body(&app).contains("> [screenshot1] explain this"));
+    let records = conversations::for_project(&env.project());
+    assert_eq!(
+        conversations::transcript(&records[0]),
+        [(
+            "[screenshot1] explain this".to_string(),
+            "answer 1".to_string()
+        )]
+    );
+    assert!(fakes.first().calls()[0].contains(shot.to_str().unwrap()));
+}
+
 /// Point `std::env::temp_dir` somewhere else: TMPDIR on Unix, TMP and TEMP on Windows.
 fn set_temp_dir(path: &Path) {
     for key in ["TMPDIR", "TMP", "TEMP"] {
