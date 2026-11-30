@@ -1220,7 +1220,7 @@ impl App {
             &s.sel(role).unwrap_or_default(),
             text_of(&s.prof(role), "model"),
             provider_id.as_deref(),
-            text,
+            &render::label_images(text, &s.images),
             Some(&s.turn_text),
             s.session_name.as_deref(),
             Some((turn_spend * 1e6).round() / 1e6),
@@ -1372,7 +1372,7 @@ impl App {
             // Like Claude Code: a message sent during a turn waits and runs as soon as the turn ends.
             let mut s = self.st();
             s.queued.push(Queued::Text(text.to_string()));
-            let first = render::label_images(text, &s.images)
+            let first = text
                 .lines()
                 .next()
                 .unwrap_or("")
@@ -1386,7 +1386,8 @@ impl App {
 
     /// A display-only command during a turn: its result shows now and the turn carries on undisturbed.
     fn instant(&self, text: &str) {
-        if let Err(error) = self.command(text) {
+        let command = render::expand_images(text, &self.st().images);
+        if let Err(error) = self.command(&command) {
             self.say(&format!("Error: {error}"), Some(CORAL));
         }
     }
@@ -1423,7 +1424,11 @@ impl App {
         }
     }
 
-    fn run_text(&self, text: &str) {
+    fn run_text(&self, draft: &str) {
+        // A leading screenshot expands to an absolute path, which can start with the slash of a command.
+        let is_command = draft.starts_with('/');
+        let expanded = render::expand_images(draft, &self.st().images);
+        let text = expanded.as_str();
         if let Some(command) = text.strip_prefix('!') {
             {
                 let mut s = self.st();
@@ -1448,7 +1453,7 @@ impl App {
                 s.config.get("aliases").is_some_and(render::truthy),
             )
         };
-        if unset && mode == "solo" && has_aliases && !text.starts_with('/') {
+        if unset && mode == "solo" && has_aliases && !is_command {
             // Donut starts in solo, so the first message asks for a soloist when none is set.
             match self.ensure_role("solo") {
                 Ok(set) => unset = !set,
@@ -1482,7 +1487,7 @@ impl App {
             s.started = Instant::now();
             s.status(None);
         }
-        let result = if text.starts_with('/') {
+        let result = if is_command {
             self.command(text)
         } else if mode == "solo" {
             self.solo(text)

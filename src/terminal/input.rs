@@ -262,7 +262,7 @@ impl App {
                 s.history.push(text.clone());
             }
             s.history_at = None;
-            render::expand_images(&text, &s.images)
+            text
         };
         self.after_edit();
         self.submit(&text);
