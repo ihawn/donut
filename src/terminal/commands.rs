@@ -549,7 +549,9 @@ impl App {
         {
             let mut s = self.st();
             s.active = Some(handle);
-            s.name_task(text);
+            if s.name_task(text) {
+                self.auto_name(text);
+            }
             s.start_turn(role, "", "thinking");
             s.reset_turn();
         }

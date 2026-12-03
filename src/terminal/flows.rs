@@ -1228,6 +1228,15 @@ impl App {
         if let Some(rec) = s.rec_mut(handle.id) {
             rec.conversation_id = Some(record_id);
         }
+        if let Some(name) = s.auto_name.take() {
+            let session = s.session_name.clone();
+            conversations::rename_session(
+                &s.project,
+                session.as_deref(),
+                session.as_deref().unwrap_or(""),
+                Some(&name),
+            );
+        }
     }
 
     /// Solo: send the message to the soloist as is, in its own conversation, the way Claude Code would.
@@ -1249,7 +1258,9 @@ impl App {
         {
             let mut s = self.st();
             s.active = Some(handle);
-            s.name_task(text);
+            if s.name_task(text) {
+                self.auto_name(text);
+            }
             s.start_turn("solo", "", "thinking");
             s.reset_turn();
         }
@@ -1269,7 +1280,9 @@ impl App {
         {
             let mut s = self.st();
             s.active = Some(handle);
-            s.name_task(text);
+            if s.name_task(text) {
+                self.auto_name(text);
+            }
             s.start_turn("review", "", "reviewing");
             let shown = render::label_images(text, &s.images);
             s.say_line(styled(format!("> {shown}"), bold(ORANGE)));
@@ -1305,7 +1318,9 @@ impl App {
         {
             let mut s = self.st();
             s.active = Some(handle);
-            s.name_task(text);
+            if s.name_task(text) {
+                self.auto_name(text);
+            }
             s.start_turn("plan", "", "thinking");
         }
         let prompt = format!(
@@ -1935,7 +1950,9 @@ impl App {
         {
             let mut s = self.st();
             s.active = Some(handle.clone());
-            s.name_task(text);
+            if s.name_task(text) {
+                self.auto_name(text);
+            }
             let shown = render::label_images(text, &s.images);
             s.say_line(styled(format!("> {shown}"), bold(CORAL)));
         }
@@ -2532,6 +2549,17 @@ impl App {
     ///
     /// Nothing is shown in the transcript and the session takes no part in any conversation.
     pub fn one_shot(&self, profile: &Value, prompt: &str, limit: Duration) -> Result<String> {
+        self.one_shot_as(profile, prompt, limit, true)
+    }
+
+    /// one_shot, in the foreground (Ctrl+C can interrupt it) or beside a turn that owns the active session.
+    fn one_shot_as(
+        &self,
+        profile: &Value,
+        prompt: &str,
+        limit: Duration,
+        foreground: bool,
+    ) -> Result<String> {
         let engine = engine_of(profile).unwrap_or("").to_string();
         let parts: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
         let emit: Emit = {
@@ -2573,7 +2601,7 @@ impl App {
             bail!("No session for this engine.")
         };
         session.connect()?;
-        let id = {
+        if foreground {
             let mut s = self.st();
             s.next_session_id += 1;
             let id = s.next_session_id;
@@ -2581,9 +2609,7 @@ impl App {
                 id,
                 session: Arc::clone(&session),
             }); // So Ctrl+C can interrupt it.
-            id
-        };
-        let _ = id;
+        }
         let (sender, receiver) = mpsc::channel();
         let runner = Arc::clone(&session);
         let prompt = prompt.to_string();
@@ -2605,11 +2631,54 @@ impl App {
             let mut tracker = SpendTracker::default();
             s.add_spent(Some(&usage), &profile, account.as_deref(), &mut tracker);
         }
-        self.st().active = None;
+        if foreground {
+            self.st().active = None;
+        }
         let _ = session.close();
         outcome?;
         let text = parts.lock().unwrap_or_else(|p| p.into_inner()).clone();
         Ok(text)
+    }
+
+    /// Name the session from its first message, in the background, with the cheapest Claude or Codex model.
+    ///
+    /// The message itself titles the tab until the name arrives, and stays when no such model answers.
+    pub fn auto_name(&self, text: &str) {
+        let (app, text) = (self.clone(), text.to_string());
+        std::thread::spawn(move || {
+            let placeholder = app.st().task_title.clone();
+            let steps = app.routing_steps();
+            let Some(step) = steps
+                .iter()
+                .find(|step| matches!(engine_of(&step.profile), Some("claude" | "codex")))
+            else {
+                return;
+            };
+            let answer = app.one_shot_as(
+                &routing::quick(step).1,
+                &routing::name_prompt(&text),
+                Duration::from_secs(60),
+                false,
+            );
+            let Some(name) = answer.ok().and_then(|answer| routing::parse_name(&answer)) else {
+                return;
+            };
+            let mut s = app.st();
+            if placeholder.is_empty() || s.task_title != placeholder {
+                return; // /rename, /resume or /session named the window first.
+            }
+            s.task_title = name.clone();
+            s.show_title();
+            s.status(None);
+            let session = s.session_name.clone();
+            conversations::rename_session(
+                &s.project,
+                session.as_deref(),
+                session.as_deref().unwrap_or(""),
+                Some(&name),
+            );
+            s.auto_name = Some(name); // For a conversation that is saved only after its first turn ends.
+        });
     }
 
     /// Rate the conversation's first request and fix its model: the first one whose limit covers the score.
