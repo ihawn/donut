@@ -614,6 +614,47 @@ fn marked(base: Style, linked: bool) -> Style {
     }
 }
 
+/// A table cell's spans split into lines no wider than `width`, at spaces, breaking a longer word.
+fn wrap_cell(cell: &[Span<'static>], width: usize) -> Vec<Vec<Span<'static>>> {
+    let chars: Vec<(char, Style)> = cell
+        .iter()
+        .flat_map(|s| s.content.chars().map(move |ch| (ch, s.style)))
+        .collect();
+    let char_width = |ch: char| ch.to_string().width();
+    let mut lines: Vec<Vec<(char, Style)>> = vec![Vec::new()];
+    let mut used = 0;
+    for word in chars.split(|(ch, _)| *ch == ' ').filter(|w| !w.is_empty()) {
+        let size: usize = word.iter().map(|(ch, _)| char_width(*ch)).sum();
+        if used > 0 && used + 1 + size > width {
+            lines.push(Vec::new());
+            used = 0;
+        } else if used > 0 {
+            lines
+                .last_mut()
+                .expect("never empty")
+                .push((' ', word[0].1));
+            used += 1;
+        }
+        for &(ch, style) in word {
+            let w = char_width(ch);
+            if used > 0 && used + w > width {
+                lines.push(Vec::new());
+                used = 0;
+            }
+            lines.last_mut().expect("never empty").push((ch, style));
+            used += w;
+        }
+    }
+    lines
+        .into_iter()
+        .map(|line| {
+            line.chunk_by(|a, b| a.1 == b.1)
+                .map(|run| Span::styled(run.iter().map(|(ch, _)| ch).collect::<String>(), run[0].1))
+                .collect()
+        })
+        .collect()
+}
+
 /// What the Markdown renderer carries while it walks the events.
 struct Renderer {
     lines: Vec<RichLine>,
@@ -631,12 +672,13 @@ struct Renderer {
     table_row: Vec<Vec<Span<'static>>>,
     in_head: bool,
     head_rows: usize,
+    width: usize,
 }
 
 const CODE_BG: Color = Color::Rgb(0x1a, 0x24, 0x2e);
 
 impl Renderer {
-    fn new() -> Self {
+    fn new(width: usize) -> Self {
         Renderer {
             lines: Vec::new(),
             cur: Vec::new(),
@@ -653,6 +695,7 @@ impl Renderer {
             table_row: Vec::new(),
             in_head: false,
             head_rows: 0,
+            width,
         }
     }
 
@@ -769,7 +812,7 @@ impl Renderer {
                 .map(|s| s.content.as_ref().width())
                 .sum::<usize>()
         };
-        let widths: Vec<usize> = (0..columns)
+        let mut widths: Vec<usize> = (0..columns)
             .map(|c| {
                 rows.iter()
                     .filter_map(|r| r.get(c))
@@ -778,27 +821,44 @@ impl Renderer {
                     .unwrap_or(0)
             })
             .collect();
+        // Narrow the widest column until the table fits, so the draw-time wrap does not break its rows.
+        // shortcut: laid out at the width when said, so a later narrower resize wraps it again; re-render on resize if that bites.
+        let room = self.width.saturating_sub(3 * columns.saturating_sub(1));
+        while widths.iter().sum::<usize>() > room {
+            let Some(widest) = widths.iter_mut().max().filter(|w| **w > 3) else {
+                break;
+            };
+            *widest -= 1;
+        }
         self.gap();
         for (index, row) in rows.iter().enumerate() {
-            let mut spans: Vec<Span<'static>> = Vec::new();
-            for (c, width) in widths.iter().enumerate() {
-                if c > 0 {
-                    spans.push(Span::styled(" │ ", style(DIM)));
-                }
-                let cell = row.get(c).cloned().unwrap_or_default();
-                let used = cell_width(&cell);
-                spans.extend(cell.into_iter().map(|s| {
-                    if index < self.head_rows {
-                        Span::styled(s.content, s.style.add_modifier(Modifier::BOLD))
-                    } else {
-                        s
+            let cells: Vec<Vec<Vec<Span<'static>>>> = widths
+                .iter()
+                .enumerate()
+                .map(|(c, width)| wrap_cell(row.get(c).map_or(&[][..], Vec::as_slice), *width))
+                .collect();
+            let height = cells.iter().map(Vec::len).max().unwrap_or(1);
+            for at in 0..height {
+                let mut spans: Vec<Span<'static>> = Vec::new();
+                for (c, width) in widths.iter().enumerate() {
+                    if c > 0 {
+                        spans.push(Span::styled(" │ ", style(DIM)));
                     }
-                }));
-                if c + 1 < columns {
-                    spans.push(Span::raw(" ".repeat(width - used)));
+                    let cell = cells[c].get(at).cloned().unwrap_or_default();
+                    let used = cell_width(&cell);
+                    spans.extend(cell.into_iter().map(|s| {
+                        if index < self.head_rows {
+                            Span::styled(s.content, s.style.add_modifier(Modifier::BOLD))
+                        } else {
+                            s
+                        }
+                    }));
+                    if c + 1 < columns {
+                        spans.push(Span::raw(" ".repeat(width.saturating_sub(used))));
+                    }
                 }
+                self.emit(spans, Vec::new());
             }
-            self.emit(spans, Vec::new());
             if index + 1 == self.head_rows {
                 let rule = widths
                     .iter()
@@ -984,10 +1044,11 @@ impl Renderer {
 }
 
 /// Render Markdown into unwrapped lines, with the links in them; the transcript wraps at draw time.
-pub fn markdown(source: &str) -> Vec<RichLine> {
+/// Tables are laid out to fit `width` columns, since a wrapped table row is unreadable.
+pub fn markdown(source: &str, width: usize) -> Vec<RichLine> {
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
-    let mut renderer = Renderer::new();
+    let mut renderer = Renderer::new(width);
     for event in Parser::new_ext(&link_markdown(source), options) {
         renderer.event(event);
     }
@@ -1796,7 +1857,7 @@ mod tests {
 
     #[test]
     fn markdown_heading_paragraph_and_inline() {
-        let lines = markdown("# Title\n\nSome **bold** and *it* and `code` here.");
+        let lines = markdown("# Title\n\nSome **bold** and *it* and `code` here.", 80);
         assert_eq!(joined(&lines), "Title\n\nSome bold and it and code here.");
         let bold_span = lines[2]
             .line
@@ -1816,13 +1877,13 @@ mod tests {
 
     #[test]
     fn markdown_lists_nest_and_number() {
-        let text = joined(&markdown("- one\n- two\n  - inner\n\n1. a\n2. b"));
+        let text = joined(&markdown("- one\n- two\n  - inner\n\n1. a\n2. b", 80));
         assert_eq!(text, "• one\n• two\n  • inner\n\n1. a\n2. b");
     }
 
     #[test]
     fn markdown_code_block_is_highlighted_and_unfenced() {
-        let lines = markdown("Before\n\n```sql\nSELECT 1\n\nFROM t\n```\n\nAfter");
+        let lines = markdown("Before\n\n```sql\nSELECT 1\n\nFROM t\n```\n\nAfter", 80);
         let text = joined(&lines);
         assert!(text.contains("  SELECT 1"), "{text}");
         assert!(text.contains("  FROM t"));
@@ -1835,6 +1896,7 @@ mod tests {
     fn markdown_table_quote_and_rule() {
         let text = joined(&markdown(
             "| a | bb |\n|---|---|\n| 1 | 2 |\n\n> quoted\n\n---\n",
+            80,
         ));
         assert!(text.contains("a │ bb"), "{text}");
         assert!(text.contains("─┼─"));
@@ -1844,9 +1906,23 @@ mod tests {
     }
 
     #[test]
+    fn wide_tables_fit_the_width_and_wrap_inside_their_cells() {
+        let source = "| Task | Note |\n|---|---|\n| 1 | the quick brown fox jumps over the lazy dog again |\n";
+        let lines: Vec<String> = markdown(source, 24).iter().map(RichLine::plain).collect();
+        assert!(lines.iter().all(|l| l.width() <= 24), "{lines:#?}");
+        let body: Vec<&String> = lines.iter().skip(2).collect();
+        assert!(body.len() > 1, "{lines:#?}");
+        assert!(body.iter().all(|l| l.contains(" │ ")), "{lines:#?}");
+        assert!(body[0].starts_with("1    │ the quick"), "{lines:#?}");
+        assert!(lines[0].starts_with("Task │ Note"), "{lines:#?}");
+    }
+
+    #[test]
     fn markdown_links_carry_their_targets() {
-        let lines =
-            markdown("Merged https://github.com/x/y/pull/2 today. See [PR](https://a.b/c).");
+        let lines = markdown(
+            "Merged https://github.com/x/y/pull/2 today. See [PR](https://a.b/c).",
+            80,
+        );
         assert_eq!(lines.len(), 1);
         let line = &lines[0];
         let plain = line.plain();
