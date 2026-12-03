@@ -533,7 +533,7 @@ pub fn link_markdown(source: &str) -> String {
         for found in URL.find_iter(text) {
             out.push_str(&text[last..found.start()]);
             let before: Vec<char> = text[..found.start()].chars().rev().take(2).collect();
-            let linked = before.first() == Some(&'<')
+            let linked = matches!(before.first(), Some('<' | '['))
                 || (before.len() == 2 && before[0] == '(' && before[1] == ']');
             if linked {
                 out.push_str(found.as_str());
@@ -614,43 +614,87 @@ fn marked(base: Style, linked: bool) -> Style {
     }
 }
 
-/// A table cell's spans split into lines no wider than `width`, at spaces, breaking a longer word.
-fn wrap_cell(cell: &[Span<'static>], width: usize) -> Vec<Vec<Span<'static>>> {
-    let chars: Vec<(char, Style)> = cell
+/// URLs the Markdown did not link (code) become links too.
+fn link_urls(spans: Vec<Span<'static>>, links: &mut Vec<Link>) -> Vec<Span<'static>> {
+    let rich = link_text(Line::from(spans));
+    for found in rich.links {
+        if !links
+            .iter()
+            .any(|link| found.start < link.end && link.start < found.end)
+        {
+            links.push(found);
+        }
+    }
+    rich.line.spans
+}
+
+/// A table cell: its spans and the links in them.
+type Cell = (Vec<Span<'static>>, Vec<Link>);
+
+/// A table cell split into lines no wider than `width`, at spaces, breaking a longer word.
+fn wrap_cell(cell: &[Span<'static>], links: &[Link], width: usize) -> Vec<Cell> {
+    let url_at = |at: usize| {
+        links
+            .iter()
+            .find(|link| link.start <= at && at < link.end)
+            .map(|link| link.url.as_str())
+    };
+    let chars: Vec<(char, Style, Option<&str>)> = cell
         .iter()
         .flat_map(|s| s.content.chars().map(move |ch| (ch, s.style)))
+        .enumerate()
+        .map(|(at, (ch, style))| (ch, style, url_at(at)))
         .collect();
     let char_width = |ch: char| ch.to_string().width();
-    let mut lines: Vec<Vec<(char, Style)>> = vec![Vec::new()];
+    let mut lines: Vec<Vec<(char, Style, Option<&str>)>> = vec![Vec::new()];
     let mut used = 0;
-    for word in chars.split(|(ch, _)| *ch == ' ').filter(|w| !w.is_empty()) {
-        let size: usize = word.iter().map(|(ch, _)| char_width(*ch)).sum();
+    for word in chars.split(|c| c.0 == ' ').filter(|w| !w.is_empty()) {
+        let size: usize = word.iter().map(|c| char_width(c.0)).sum();
         if used > 0 && used + 1 + size > width {
             lines.push(Vec::new());
             used = 0;
         } else if used > 0 {
-            lines
-                .last_mut()
-                .expect("never empty")
-                .push((' ', word[0].1));
+            let line = lines.last_mut().expect("never empty");
+            // A space inside one link stays part of it.
+            let url = word[0]
+                .2
+                .filter(|_| line.last().is_some_and(|c| c.2 == word[0].2));
+            line.push((' ', word[0].1, url));
             used += 1;
         }
-        for &(ch, style) in word {
+        for &(ch, style, url) in word {
             let w = char_width(ch);
             if used > 0 && used + w > width {
                 lines.push(Vec::new());
                 used = 0;
             }
-            lines.last_mut().expect("never empty").push((ch, style));
+            lines
+                .last_mut()
+                .expect("never empty")
+                .push((ch, style, url));
             used += w;
         }
     }
     lines
         .into_iter()
         .map(|line| {
-            line.chunk_by(|a, b| a.1 == b.1)
-                .map(|run| Span::styled(run.iter().map(|(ch, _)| ch).collect::<String>(), run[0].1))
-                .collect()
+            let spans = line
+                .chunk_by(|a, b| a.1 == b.1)
+                .map(|run| Span::styled(run.iter().map(|c| c.0).collect::<String>(), run[0].1))
+                .collect();
+            let mut links = Vec::new();
+            let mut at = 0;
+            for run in line.chunk_by(|a, b| a.2 == b.2) {
+                if let Some(url) = run[0].2 {
+                    links.push(Link {
+                        start: at,
+                        end: at + run.len(),
+                        url: url.to_string(),
+                    });
+                }
+                at += run.len();
+            }
+            (spans, links)
         })
         .collect()
 }
@@ -668,8 +712,8 @@ struct Renderer {
     pending_marker: Option<String>,
     quotes: usize,
     code: Option<(String, String)>,
-    table: Option<Vec<Vec<Vec<Span<'static>>>>>,
-    table_row: Vec<Vec<Span<'static>>>,
+    table: Option<Vec<Vec<Cell>>>,
+    table_row: Vec<Cell>,
     in_head: bool,
     head_rows: usize,
     width: usize,
@@ -757,8 +801,8 @@ impl Renderer {
             }
             *start = 0;
         }
-        let spans = std::mem::take(&mut self.cur);
-        let links = std::mem::take(&mut self.cur_links);
+        let mut links = std::mem::take(&mut self.cur_links);
+        let spans = link_urls(std::mem::take(&mut self.cur), &mut links);
         self.cur_chars = 0;
         self.emit(spans, links);
     }
@@ -798,7 +842,9 @@ impl Renderer {
                     .into_iter()
                     .map(|s| Span::styled(s.content, s.style.bg(CODE_BG))),
             );
-            self.emit(spans, Vec::new());
+            let mut links = Vec::new();
+            let spans = link_urls(spans, &mut links);
+            self.emit(spans, links);
         }
     }
 
@@ -807,8 +853,9 @@ impl Renderer {
             return;
         };
         let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
-        let cell_width = |cell: &Vec<Span<'static>>| {
-            cell.iter()
+        let cell_width = |cell: &Cell| {
+            cell.0
+                .iter()
                 .map(|s| s.content.as_ref().width())
                 .sum::<usize>()
         };
@@ -832,21 +879,31 @@ impl Renderer {
         }
         self.gap();
         for (index, row) in rows.iter().enumerate() {
-            let cells: Vec<Vec<Vec<Span<'static>>>> = widths
+            let cells: Vec<Vec<Cell>> = widths
                 .iter()
                 .enumerate()
-                .map(|(c, width)| wrap_cell(row.get(c).map_or(&[][..], Vec::as_slice), *width))
+                .map(|(c, width)| match row.get(c) {
+                    Some((spans, links)) => wrap_cell(spans, links, *width),
+                    None => Vec::new(),
+                })
                 .collect();
             let height = cells.iter().map(Vec::len).max().unwrap_or(1);
             for at in 0..height {
                 let mut spans: Vec<Span<'static>> = Vec::new();
+                let mut links = Vec::new();
                 for (c, width) in widths.iter().enumerate() {
                     if c > 0 {
                         spans.push(Span::styled(" │ ", style(DIM)));
                     }
                     let cell = cells[c].get(at).cloned().unwrap_or_default();
                     let used = cell_width(&cell);
-                    spans.extend(cell.into_iter().map(|s| {
+                    let shift: usize = spans.iter().map(|s| s.content.chars().count()).sum();
+                    links.extend(cell.1.into_iter().map(|link| Link {
+                        start: link.start + shift,
+                        end: link.end + shift,
+                        url: link.url,
+                    }));
+                    spans.extend(cell.0.into_iter().map(|s| {
                         if index < self.head_rows {
                             Span::styled(s.content, s.style.add_modifier(Modifier::BOLD))
                         } else {
@@ -857,7 +914,7 @@ impl Renderer {
                         spans.push(Span::raw(" ".repeat(width.saturating_sub(used))));
                     }
                 }
-                self.emit(spans, Vec::new());
+                self.emit(spans, links);
             }
             if index + 1 == self.head_rows {
                 let rule = widths
@@ -928,6 +985,7 @@ impl Renderer {
             Tag::TableRow => self.table_row = Vec::new(),
             Tag::TableCell => {
                 self.cur.clear();
+                self.cur_links.clear();
                 self.cur_chars = 0;
             }
             Tag::Emphasis => self
@@ -986,10 +1044,10 @@ impl Renderer {
                 }
             }
             TagEnd::TableCell => {
-                let cell = std::mem::take(&mut self.cur);
+                let mut links = std::mem::take(&mut self.cur_links);
+                let cell = link_urls(std::mem::take(&mut self.cur), &mut links);
                 self.cur_chars = 0;
-                self.cur_links.clear();
-                self.table_row.push(cell);
+                self.table_row.push((cell, links));
             }
             TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough => {
                 self.styles.pop();
@@ -1931,6 +1989,34 @@ mod tests {
         let at = plain.find("PR.").unwrap();
         assert_eq!(line.link_at(at), Some("https://a.b/c"));
         assert_eq!(line.link_at(2), None);
+    }
+
+    #[test]
+    fn links_in_tables_and_code_are_clickable() {
+        let url = "https://github.com/x/y/pull/2";
+        let source = format!(
+            "| PR | Link |\n|---|---|\n| [my pr]({url}) | {url} |\n\nRun `{url}` or\n\n```\ncurl {url}\n```\n\n[{url}]({url})"
+        );
+        // 30 columns: the bare URL wraps inside its table cell, and each piece keeps the whole target.
+        for width in [200, 30] {
+            let lines = markdown(&source, width);
+            let hits: Vec<usize> = lines
+                .iter()
+                .map(|line| {
+                    assert!(line.links.iter().all(|link| link.url == url), "{line:?}");
+                    line.links.len()
+                })
+                .filter(|n| *n > 0)
+                .collect();
+            assert!(hits.len() >= 4 && hits[0] == 2, "{width}: {hits:?}");
+            let last = lines.last().unwrap();
+            assert_eq!(last.plain(), url);
+            let row = lines
+                .iter()
+                .find(|l| l.plain().starts_with("my pr"))
+                .unwrap();
+            assert_eq!(row.link_at(2), Some(url)); // the space in "my pr"
+        }
     }
 
     #[test]
