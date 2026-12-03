@@ -212,6 +212,10 @@ impl Transcript {
         self.drag = None;
     }
 
+    pub fn width(&self) -> usize {
+        self.width
+    }
+
     pub fn len(&self) -> usize {
         self.entries.len()
     }

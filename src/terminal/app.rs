@@ -705,7 +705,7 @@ impl State {
 
     /// Rendered Markdown, one transcript line per rendered line.
     pub fn say_markdown(&mut self, source: &str) {
-        let lines = render::markdown(source);
+        let lines = render::markdown(source, self.transcript.width());
         self.transcript.push_lines(lines);
     }
 
@@ -1759,7 +1759,7 @@ impl State {
     pub fn show_pending(&mut self, pending: &str) {
         self.response.clear();
         if !pending.is_empty() {
-            let lines = render::markdown(pending);
+            let lines = render::markdown(pending, self.response.width());
             self.response.push_lines(lines);
         }
         self.response.scroll_end();
