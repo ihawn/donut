@@ -3837,3 +3837,38 @@ fn test_orchestrate_runs_rounds_of_workers_and_hands_results_back() {
     assert!(text.contains("The wall jump works"), "{text}");
     assert_eq!(seen.lock().unwrap().len(), 1); // The last reply wrote no tickets: no second round.
 }
+
+#[test]
+fn test_the_cheapest_model_names_the_session_in_the_background() {
+    let env = env();
+    let mut fakes = Fakes::new().models(&[("haiku-5", "Haiku 5"), ("opus-5-5", "Opus 5.5")]);
+    fakes.answer = Answer::Model;
+    let options = AppOptions {
+        name_sessions: true,
+        ..AppOptions::test()
+    };
+    let (app, fakes) = setup_with(&env, claude_config(), fakes, options);
+    send(&app, "please fix the login bug on mobile");
+    wait("the session is named", || {
+        app.st().task_title == "haiku-5-answered"
+    });
+    let namer = fakes.find("", Some("one-shot"), "haiku-5");
+    assert!(namer.read_only);
+    wait("the saved conversation takes the name", || {
+        conversations::for_project(&env.project())
+            .first()
+            .is_some_and(|r| r["name"] == "haiku-5-answered")
+    });
+    // /rename wins over a name that arrives later, and a named session asks for no other.
+    app.st().rename_session("my own name");
+    send(&app, "and the other one");
+    assert_eq!(app.st().task_title, "");
+    assert_eq!(
+        fakes
+            .all()
+            .iter()
+            .filter(|f| f.purpose.as_deref() == Some("one-shot"))
+            .count(),
+        1
+    );
+}

@@ -42,6 +42,8 @@ pub struct AppOptions {
     pub ask_interface: bool,
     /// Install Ponytail for each Claude and Codex login that lacks it; tests turn this off.
     pub install_ponytail: bool,
+    /// Ask a cheap model to name each session from its first message; tests turn this off.
+    pub name_sessions: bool,
     /// plan, work, review or solo: the mode Donut opens in.
     pub start_mode: String,
 }
@@ -52,6 +54,7 @@ impl Default for AppOptions {
             auto_refresh_quotas: true,
             ask_interface: true,
             install_ponytail: true,
+            name_sessions: true,
             start_mode: "solo".into(),
         }
     }
@@ -64,6 +67,7 @@ impl AppOptions {
             auto_refresh_quotas: false,
             ask_interface: false,
             install_ponytail: false,
+            name_sessions: false,
             start_mode: "plan".into(),
         }
     }
@@ -180,6 +184,8 @@ pub struct State {
     pub session_name: Option<String>,
     pub entered_session: bool,
     pub task_title: String,
+    /// A generated session name not yet written to the session's saved conversations.
+    pub auto_name: Option<String>,
     pub config: Value,
     pub mode: String,
     pub selected: HashMap<String, Option<String>>,
@@ -478,6 +484,7 @@ impl State {
             }),
             entered_session: session.is_some(),
             task_title: String::new(),
+            auto_name: None,
             config,
             mode,
             selected,
@@ -1903,7 +1910,9 @@ impl State {
     // ---- first message names the window ------------------------------------------------------------------
 
     /// The first chat message of the window names its tab; later messages and /rename are not overridden.
-    pub fn name_task(&mut self, text: &str) {
+    ///
+    /// Returns true when it did and a generated name should replace it (see `App::auto_name`).
+    pub fn name_task(&mut self, text: &str) -> bool {
         let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
         let named = conversations::display_name(&json!({"session": self.session_name}));
         // A named session keeps its name on the tab; only a session still named after its start time takes
@@ -1915,7 +1924,9 @@ impl State {
         {
             self.task_title = render::clip(&text, 40);
             self.show_title();
+            return self.options.name_sessions;
         }
+        false
     }
 
     /// Name this window's session: its tickets folder becomes .donut/<name>/.
