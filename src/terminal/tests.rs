@@ -2461,6 +2461,49 @@ fn test_links_are_clickable() {
 }
 
 #[test]
+fn test_a_drag_copies_wherever_it_ends() {
+    let env = env();
+    let (app, _) = resume_app(&env);
+    let copied: Arc<Mutex<Vec<String>>> = Arc::default();
+    let sink = Arc::clone(&copied);
+    app.set_copy_native(Arc::new(move |text: &str| {
+        sink.lock().unwrap().push(text.to_string());
+        true
+    }));
+    app.st().transcript.clear();
+    app.say("Output line one", None);
+    app.st().draft.load_text("typed words");
+    let _ = screen(&app, 100, 30);
+    let (log, draft) = {
+        let s = app.st();
+        (s.areas.transcript, s.areas.draft)
+    };
+    let drag = |from: (u16, u16), to: (u16, u16)| {
+        mouse(
+            &app,
+            MouseEventKind::Down(MouseButton::Left),
+            from.0,
+            from.1,
+        );
+        mouse(&app, MouseEventKind::Drag(MouseButton::Left), to.0, to.1);
+        mouse(&app, MouseEventKind::Up(MouseButton::Left), to.0, to.1);
+        app.st().notices.pop().map(|(text, _)| text)
+    };
+    // From the blank row under the text up into it: nothing is selected when the pointer starts.
+    let said = drag((log.x + 1, log.y), (log.x + 6, log.y));
+    assert_eq!(copied.lock().unwrap().last().unwrap(), "Output");
+    assert_eq!(said.as_deref(), Some("Copied 6 characters"));
+    // The prompt, while the log still shows its copied selection, and released outside the prompt.
+    let said = drag((draft.x + 1, draft.y + 1), (draft.x + 6, draft.y + 5));
+    assert_eq!(copied.lock().unwrap().last().unwrap(), "typed");
+    assert_eq!(said.as_deref(), Some("Copied 5 characters"));
+    // A drag that starts in the log and ends below it.
+    let said = drag((log.x + 8, log.y), (log.x + 12, draft.y + 1));
+    assert_eq!(copied.lock().unwrap().last().unwrap(), "line");
+    assert_eq!(said.as_deref(), Some("Copied 4 characters"));
+}
+
+#[test]
 fn test_selected_text_is_copied() {
     let env = env();
     let (app, _) = resume_app(&env);

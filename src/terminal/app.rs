@@ -251,6 +251,8 @@ pub struct State {
     pub quit: bool,
     /// Short messages (Textual's toasts): text and when they end.
     pub notices: Vec<(String, Instant)>,
+    /// The mouse button went down in the prompt, so the drag and its release belong to the prompt.
+    pub drag_draft: bool,
     /// Tests record `start_turn` calls here when this is `Some`.
     pub turn_log: Option<Vec<(String, String, String)>>,
     pub deferred: Vec<Deferred>,
@@ -543,6 +545,7 @@ impl State {
             terminal_out: Vec::new(),
             quit: false,
             notices: Vec::new(),
+            drag_draft: false,
             turn_log: None,
             deferred: Vec::new(),
             areas: Areas::default(),

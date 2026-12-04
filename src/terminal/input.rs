@@ -347,10 +347,16 @@ impl App {
                 && mouse.row >= area.y
                 && mouse.row < area.y + area.height
         };
-        if inside(transcript)
-            || matches!(mouse.kind, MouseEventKind::Drag(_) | MouseEventKind::Up(_))
-                && self.st().transcript.selected_text().is_some()
-        {
+        // A drag belongs to the widget it started in, wherever the pointer goes or is released.
+        let held = matches!(mouse.kind, MouseEventKind::Drag(_) | MouseEventKind::Up(_));
+        let in_draft = {
+            let mut s = self.st();
+            if matches!(mouse.kind, MouseEventKind::Down(_)) {
+                s.drag_draft = inside(draft);
+            }
+            if held { s.drag_draft } else { inside(draft) }
+        };
+        if !in_draft && (held || inside(transcript)) {
             let event = self.st().transcript.on_mouse(mouse, transcript);
             match event {
                 TranscriptEvent::Selected(text) => {
@@ -365,7 +371,7 @@ impl App {
                 }
                 TranscriptEvent::None | TranscriptEvent::Scrolled => {}
             }
-        } else if inside(draft) {
+        } else if in_draft {
             self.st().draft.on_mouse(mouse, draft);
             let selected = if matches!(mouse.kind, MouseEventKind::Up(_)) {
                 self.st().draft.selected_text()
