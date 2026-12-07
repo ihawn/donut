@@ -138,6 +138,7 @@ fn test_claude_get_usage_answer() {
             "five_hour": {"utilization": 18.0, "resets_at": "2026-11-09T03:40:00Z"},
             "seven_day": {"utilization": 30.0, "resets_at": null},
             "seven_day_opus": null,
+            "seven_day_overage_included": {"utilization": 55.0, "resets_at": null},
         },
     });
     let windows = claude_plan_usage(&answer).unwrap();
@@ -145,7 +146,14 @@ fn test_claude_get_usage_answer() {
         .iter()
         .map(|w| (w.window.clone(), w.percent))
         .collect();
-    assert_eq!(shown, [("5h".to_string(), 18.0), ("7d".to_string(), 30.0)]);
+    assert_eq!(
+        shown,
+        [
+            ("5h".to_string(), 18.0),
+            ("7d".to_string(), 30.0),
+            ("7d fable".to_string(), 55.0)
+        ]
+    );
     assert_eq!(windows[0].resets_at, Some(1794195600.0));
     assert_eq!(windows[1].resets_at, None);
     assert_eq!(
