@@ -271,11 +271,12 @@ pub fn codex_usage(snapshot: &Value) -> Vec<UsageWindow> {
         .collect()
 }
 
-const CLAUDE_WINDOWS: [(&str, &str); 4] = [
+const CLAUDE_WINDOWS: [(&str, &str); 5] = [
     ("five_hour", "5h"),
     ("seven_day", "7d"),
     ("seven_day_opus", "7d opus"),
     ("seven_day_sonnet", "7d sonnet"),
+    ("seven_day_overage_included", "7d fable"), // The CLI calls this window the "Fable limit".
 ];
 
 fn claude_window_name(key: &str) -> String {
