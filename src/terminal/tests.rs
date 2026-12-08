@@ -2134,6 +2134,9 @@ fn test_clear_and_new_start_completely_fresh() {
         .collect();
     assert_eq!(titles.iter().filter(|t| *t == "plan sounds").count(), 2); // Each fresh start became its own conversation.
     assert_eq!(titles.len(), 4);
+    // Each one is its own /resume entry: the next conversation does not take over the one before it.
+    let records = conversations::for_project(&env.project());
+    assert_eq!(conversations::by_session(&records).len(), 4);
 }
 
 #[test]

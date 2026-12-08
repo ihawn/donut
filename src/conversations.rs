@@ -292,6 +292,14 @@ pub fn for_project(project: &Path) -> Vec<Value> {
     records
 }
 
+/// The session names this project's saved conversations use: a new session must not take one of them.
+pub fn session_names(project: &Path) -> Vec<String> {
+    for_project(project)
+        .iter()
+        .map(|record| text_of(record, "session").to_string())
+        .collect()
+}
+
 /// Records grouped into sessions, newest session first, each with its newest record first.
 ///
 /// Each mode (plan, solo, review) keeps a conversation of its own, so one session holds several records.
