@@ -2158,6 +2158,22 @@ impl App {
         let mut s = self.st();
         s.last_answer.clear();
         s.transcript.clear();
+        s.task_title.clear();
+        s.auto_name = None;
+        // A session still named after its start time takes a new name, and its tickets folder moves with it:
+        // if not, /resume and the tab show the next conversation in place of the one that just ended.
+        let old = s
+            .session_name
+            .clone()
+            .filter(|name| conversations::display_name(&json!({"session": name})).is_none());
+        if let Some(old) = old {
+            let mut taken = conversations::session_names(&s.project);
+            taken.push(old.clone());
+            let fresh = workspace::new_name(&s.project, None, &taken);
+            if let Ok(new) = workspace::rename(&s.project, Some(&old), &fresh) {
+                s.session_name = Some(new);
+            }
+        }
         s.welcome();
         s.say_line(styled(
             "  New conversation. Existing tickets are kept.",

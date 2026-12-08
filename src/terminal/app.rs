@@ -482,7 +482,7 @@ impl State {
             options: options.clone(),
             session_name: Some(match session {
                 Some(name) => name.to_string(),
-                None => workspace::new_name(project, None, &[]),
+                None => workspace::new_name(project, None, &conversations::session_names(project)),
             }),
             entered_session: session.is_some(),
             task_title: String::new(),
